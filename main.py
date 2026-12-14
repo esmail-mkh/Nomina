@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 import struct
-import tempfile
+import uuid
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
@@ -21,6 +21,7 @@ from webview.dom import DOMEventHandler
 _PRESET_DIR = Path.home() / "Documents" / "EMKH_Apps" / "Nomina"
 _PRESET_FILE = _PRESET_DIR / "presets.json"
 _SETTINGS_FILE = _PRESET_DIR / "settings.json"
+_HISTORY_FILE = _PRESET_DIR / "undo_history.json"
 
 
 def _ensure_preset_dir():
@@ -57,6 +58,27 @@ def _save_settings_data(data):
     _ensure_preset_dir()
     with open(_SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def _load_undo_history():
+    if _HISTORY_FILE.exists():
+        try:
+            with open(_HISTORY_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except Exception:
+            return []
+    return []
+
+
+def _save_undo_history(history):
+    try:
+        _ensure_preset_dir()
+        with open(_HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
 
 
 def _path_key(path):
@@ -170,43 +192,6 @@ def get_items(path, recursive=False):
     return {"items": items}
 
 
-def rename_items(items_data, preview=False):
-    """Rename items based on the provided data."""
-    results = {"success": [], "failed": [], "errors": []}
-
-    for item in items_data:
-        old_path = item["path"]
-        new_name = item.get("newName", item["name"])
-
-        # Skip only if the new name is exactly the same as the original name
-        if new_name == item["name"]:
-            results["success"].append(item["name"])
-            continue
-
-        try:
-            parent = Path(old_path).parent
-            new_path = parent / new_name
-
-            if preview:
-                results["success"].append(f"Preview: {old_path} -> {new_path}")
-            else:
-                new_path.parent.mkdir(parents=True, exist_ok=True)
-                Path(old_path).rename(new_path)
-                results["success"].append(item["name"])
-        except Exception as e:
-            results["failed"].append(item["name"])
-            results["errors"].append(str(e))
-
-    return results
-
-
-def count_files(items_data):
-    """Count files and folders."""
-    files = sum(1 for i in items_data if i.get("type") == "file")
-    folders = sum(1 for i in items_data if i.get("type") == "folder")
-    return {"files": files, "folders": folders, "total": len(items_data)}
-
-
 def remove_metadata(file_paths):
     """Remove metadata from image/audio/video files."""
     results = {"success": [], "failed": []}
@@ -239,6 +224,14 @@ def remove_metadata(file_paths):
             results["failed"].append((file_path, str(e)))
     
     return results
+
+
+def _atomic_write_bytes(file_path, data):
+    """Write bytes to file_path atomically via a temp file + os.replace."""
+    tmp_path = str(file_path) + ".nomina_tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+    os.replace(tmp_path, file_path)
 
 
 def _remove_jpeg_metadata(file_path):
@@ -283,8 +276,7 @@ def _remove_jpeg_metadata(file_path):
             output.extend(data[offset:segment_end])
         offset = segment_end
 
-    with open(file_path, "wb") as f:
-        f.write(output)
+    _atomic_write_bytes(file_path, bytes(output))
 
 
 def _remove_png_metadata(file_path):
@@ -293,8 +285,6 @@ def _remove_png_metadata(file_path):
         header = f.read(8)
 
         chunks = []
-        ihdr_found = False
-
         while True:
             length_data = f.read(4)
             if len(length_data) < 4:
@@ -307,22 +297,20 @@ def _remove_png_metadata(file_path):
 
             if chunk_type == b"IHDR":
                 chunks.append(("IHDR", chunk_data))
-                ihdr_found = True
             elif chunk_type not in (
                 b"tEXt", b"zTXt", b"iTXt", b"tIME", b"pHYs",
                 b"gAMA", b"sRGB", b"iCCP", b"cHRM", b"bKGD",
             ):
                 chunks.append((chunk_type.decode("ascii", errors="replace"), chunk_data))
 
-    with open(file_path, "wb") as f:
-        f.write(header)
-        for chunk_type, chunk_data in chunks:
-            type_bytes = chunk_type.encode("ascii") if isinstance(chunk_type, str) else chunk_type
-            f.write(struct.pack(">I", len(chunk_data)))
-            f.write(type_bytes)
-            f.write(chunk_data)
-            crc = _png_crc(type_bytes, chunk_data)
-            f.write(struct.pack(">I", crc))
+    out = bytearray(header)
+    for chunk_type, chunk_data in chunks:
+        type_bytes = chunk_type.encode("ascii") if isinstance(chunk_type, str) else chunk_type
+        out.extend(struct.pack(">I", len(chunk_data)))
+        out.extend(type_bytes)
+        out.extend(chunk_data)
+        out.extend(struct.pack(">I", _png_crc(type_bytes, chunk_data)))
+    _atomic_write_bytes(file_path, bytes(out))
 
 
 def _png_crc(chunk_type, chunk_data):
@@ -366,10 +354,7 @@ def _remove_webp_metadata(file_path):
         offset = padded_end
 
     body = b"WEBP" + bytes(chunks)
-    with open(file_path, "wb") as f:
-        f.write(b"RIFF")
-        f.write(struct.pack("<I", len(body)))
-        f.write(body)
+    _atomic_write_bytes(file_path, b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
 def _remove_id3_metadata(file_path):
@@ -387,8 +372,10 @@ def _remove_id3_metadata(file_path):
             rest_data = f.read()
 
     if rest_data is not None:
-        with open(file_path, "wb") as f:
-            f.write(rest_data)
+        # Strip a trailing ID3v1 tag (last 128 bytes) if present.
+        if len(rest_data) >= 128 and rest_data[-128:-125] == b"TAG":
+            rest_data = rest_data[:-128]
+        _atomic_write_bytes(file_path, rest_data)
 
 
 def _decode_synchsafe_int(bytes_data):
@@ -405,8 +392,7 @@ def _remove_mp4_metadata(file_path):
 
     stripped = _strip_mp4_metadata_boxes(data)
     if stripped:
-        with open(file_path, "wb") as f:
-            f.write(stripped)
+        _atomic_write_bytes(file_path, stripped)
 
 
 def _strip_mp4_metadata_boxes(data):
@@ -464,6 +450,23 @@ def _planned_rename_path(path, temp_moves):
     return path
 
 
+def _hard_validate_new_name(new_name):
+    """Reject names that are unsafe as a filesystem target.
+
+    This is the trust boundary: the JS UI can be bypassed, so path traversal,
+    separators, and control characters are blocked here before any disk write.
+    """
+    if not new_name or not new_name.strip():
+        return "Invalid new name: empty"
+    if "/" in new_name or "\\" in new_name:
+        return "Invalid new name: contains path separators"
+    if Path(new_name).name != new_name:
+        return "Invalid new name: contains path traversal"
+    if any(ord(c) < 32 for c in new_name):
+        return "Invalid new name: contains control characters"
+    return None
+
+
 def _rename_items_batch(api, items_data, preview=False, record_history=True):
     results = {"success": [], "failed": [], "errors": [], "renamed": []}
     planned = []
@@ -474,6 +477,9 @@ def _rename_items_batch(api, items_data, preview=False, record_history=True):
             new_name = item.get("newName", item["name"])
             if new_name == item["name"]:
                 continue
+            name_err = _hard_validate_new_name(new_name)
+            if name_err:
+                raise ValueError(name_err)
             new_path = old_path.parent / new_name
             planned.append({"item": item, "old": old_path, "new": new_path})
             if preview:
@@ -512,7 +518,7 @@ def _rename_items_batch(api, items_data, preview=False, record_history=True):
     try:
         for plan in valid:
             source = _planned_rename_path(plan["old"], temp_moves)
-            temp_path = source.parent / f".nomina_tmp_{os.getpid()}_{next(tempfile._get_candidate_names())}"
+            temp_path = source.parent / f".nomina_tmp_{os.getpid()}_{uuid.uuid4().hex}"
             source.rename(temp_path)
             plan["temp"] = temp_path
             temp_moves.append((plan["old"], temp_path))
@@ -572,6 +578,7 @@ def _rename_items_batch(api, items_data, preview=False, record_history=True):
 
     if record_history and history_batch:
         api._undo_history.append(history_batch)
+        _save_undo_history(api._undo_history)
 
     return results
 
@@ -623,22 +630,13 @@ def _validate_items_batch(items_data):
     return {"warnings": warnings}
 
 
-def browse_folder():
-    """Open a folder browser dialog and return selected path."""
-    root = tk.Tk()
-    root.withdraw()
-    path = filedialog.askdirectory(title="Select Folder to Rename")
-    root.destroy()
-    return path if path else None
-
-
 class Api:
     """API class exposed to JavaScript."""
 
     def __init__(self, window=None):
         self._window = window
         self._is_maximized = False
-        self._undo_history = []  # history of rename operations for Undo
+        self._undo_history = _load_undo_history()  # persisted rename history for Undo
 
     def bind_window(self, window):
         self._window = window
@@ -674,15 +672,19 @@ class Api:
             })
 
         result = _rename_items_batch(self, undo_items, False, record_history=False)
+        if result["failed"]:
+            # The undo attempt rolled itself back, so the batch is still valid —
+            # put it back so the record isn't lost.
+            self._undo_history.append(last_batch)
+            _save_undo_history(self._undo_history)
+        else:
+            _save_undo_history(self._undo_history)
         return {
             "success": len(result["failed"]) == 0,
             "restored": len(result["success"]),
             "total": len(last_batch),
             "errors": result["errors"],
         }
-
-    def count_files(self, items_data):
-        return count_files(items_data)
 
     def browse_folder(self, starting_directory=None):
         root = tk.Tk()
@@ -750,22 +752,6 @@ class Api:
             return {"preset": data[name]}
         return {"error": "Preset not found"}
 
-    def apply_preset(self, name):
-        data = _load_presets_data()
-        if name not in data:
-            return {"error": "Preset not found"}
-        preset = data[name]
-        rules = preset.get("rules", {})
-        transform = preset.get("transform", "none")
-        numbering = preset.get("numbering", {})
-        result = {"success": True, "applied_rules": []}
-        for rule in ["prefix", "suffix", "replace", "remove", "slice", "extension"]:
-            if rules.get(rule):
-                result["applied_rules"].append(rule)
-        result["transform"] = transform
-        result["numbering"] = numbering
-        return result
-
     def export_presets_file(self):
         """Export all saved presets as a JSON file."""
         import tkinter as tk
@@ -788,19 +774,6 @@ class Api:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             return {"success": True, "path": path}
-        except Exception as e:
-            return {"error": str(e)}
-
-    def import_presets_file(self, data):
-        """Import presets from a JSON file (replace all existing)."""
-        try:
-            if not isinstance(data, dict):
-                return {"error": "Invalid file format"}
-            # Replace all presets with imported data
-            _ensure_preset_dir()
-            _save_presets_data(data)
-            count = len(data)
-            return {"success": True, "count": count}
         except Exception as e:
             return {"error": str(e)}
 

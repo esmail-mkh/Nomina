@@ -1,2 +1,4 @@
-pywebview>=5.0
-pyperclip>=1.8
+pywebview>=6.0,<7.0
+pyperclip>=1.8,<2.0
+pyobjc-core>=10.0; platform_system == "Darwin"
+pyobjc-framework-Cocoa>=10.0; platform_system == "Darwin"

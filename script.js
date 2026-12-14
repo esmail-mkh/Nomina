@@ -991,7 +991,7 @@ function renderFileList() {
             '<td><span class="ext-badge">' + escapeHtml(ext) + '</span></td>' +
             '<td><span class="type-tag ' + item.type + '">' + t(item.type === 'folder' ? 'folder' : 'file') + '</span></td>' +
             '<td><span class="size-text">' + size + '</span></td>' +
-            '<td><input type="text" class="new-name-input" data-index="' + index + '" placeholder="' + escapeHtml(t('newNamePlaceholder')) + '" value="" oninput="onNewNameInput(this)"/></td>' +
+            '<td><input type="text" class="new-name-input" data-index="' + index + '" placeholder="' + escapeHtml(t('newNamePlaceholder')) + '" value="' + escapeAttrValue(item.newName || '') + '" oninput="onNewNameInput(this)"/></td>' +
             '<td><div class="status-cell"><div class="status-dot pending"></div></div></td>';
 
         tr.addEventListener('click', (e) => {
@@ -1027,6 +1027,7 @@ function onNewNameInput(input) {
     const index = parseInt(input.dataset.index);
     const item  = currentItems[index];
     if (!item) return;
+    item.newName = input.value;
     const hasChange = input.value !== '' && input.value !== item.name;
     input.classList.toggle('changed', hasChange);
     // Any prior validation result is stale once the name changes — clear it.
@@ -1038,8 +1039,8 @@ function onNewNameInput(input) {
 
 function formatSize(bytes) {
     if (bytes === 0) return '0B';
-    const units = ['B','KB','MB','GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    const units = ['B','KB','MB','GB','TB','PB'];
+    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
     return (bytes / Math.pow(1024, i)).toFixed(1) + units[i];
 }
 
@@ -1047,6 +1048,12 @@ function escapeHtml(text) {
     const d = document.createElement('div');
     d.textContent = text;
     return d.innerHTML;
+}
+
+// Escape a value for use inside a double-quoted HTML attribute. escapeHtml
+// does not escape quotes, which would let a value break out of the attribute.
+function escapeAttrValue(text) {
+    return escapeHtml(text).replace(/"/g, '&quot;');
 }
 
 // ===== STATS =====
@@ -1168,6 +1175,8 @@ function hideResultLog() {
 function resetAllNewNames() {
     document.querySelectorAll('.new-name-input').forEach(input => {
         input.value = '';
+        const idx = parseInt(input.dataset.index);
+        if (currentItems[idx]) currentItems[idx].newName = '';
         input.classList.remove('changed');
         const dot = input.closest('tr')?.querySelector('.status-dot');
         if (dot) dot.className = 'status-dot pending';
@@ -1305,7 +1314,8 @@ function toggleMetadata() {
 // متغیرهای پویا (Dynamic Variables)
 function parseDynamicVars(text, itemPath) {
     if(!text) return '';
-    const dateStr = new Date().toISOString().split('T')[0]; // تاریخ امروز
+    const d = new Date();
+    const dateStr = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     const pathParts = itemPath.replace(/\\/g, '/').split('/').filter(Boolean);
     const parentFolder = pathParts.length > 1 ? pathParts[pathParts.length - 2] : 'folder';
     return text.replace(/\[DATE\]/g, dateStr).replace(/\[PARENT\]/g, parentFolder);
@@ -1409,6 +1419,7 @@ function applyRulesToItems(indicesArray) {
 
         if (fileExt) newName += fileExt;
         input.value = newName;
+        item.newName = newName;
         input.classList.toggle('changed', newName !== item.name);
         count++;
     });
@@ -1485,6 +1496,7 @@ function resolveNameConflicts(indicesArray) {
             } while (collides(candidate) && i < 10000);
             newName = candidate;
             input.value = newName;
+            item.newName = newName;
             input.classList.add('changed');
             resolvedCount++;
         }
@@ -2291,21 +2303,45 @@ async function loadPresetsList() {
             const item = document.createElement('div');
             const isActive = p.name === currentPresetName;
             item.className = 'preset-item' + (isActive ? ' preset-active' : '');
-            const dateStr = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
-            item.innerHTML =
-                '<div class="preset-info">' +
-                    '<div class="preset-name">' + escapeHtml(p.name) + '</div>' +
-                    (dateStr ? '<div class="preset-date">' + dateStr + '</div>' : '') +
-                    (isActive ? '<div class="preset-active-label">' + t('active') + '</div>' : '') +
-                '</div>' +
-                '<div class="preset-actions">' +
-                    '<button class="preset-btn preset-load" onclick="loadPreset(\'' + escapeHtml(p.name).replace(/'/g, "\\'") + '\')" title="' + escapeHtml(t('loadPreset')) + '">' +
-                        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>' +
-                    '</button>' +
-                    '<button class="preset-btn preset-delete" onclick="deletePreset(\'' + escapeHtml(p.name).replace(/'/g, "\\'") + '\')" title="' + escapeHtml(t('deletePreset')) + '">' +
-                        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>' +
-                    '</button>' +
-                '</div>';
+
+            const info = document.createElement('div');
+            info.className = 'preset-info';
+            const nameEl = document.createElement('div');
+            nameEl.className = 'preset-name';
+            nameEl.textContent = p.name;
+            info.appendChild(nameEl);
+            if (p.created_at) {
+                const dateEl = document.createElement('div');
+                dateEl.className = 'preset-date';
+                dateEl.textContent = new Date(p.created_at).toLocaleDateString();
+                info.appendChild(dateEl);
+            }
+            if (isActive) {
+                const activeEl = document.createElement('div');
+                activeEl.className = 'preset-active-label';
+                activeEl.textContent = t('active');
+                info.appendChild(activeEl);
+            }
+            item.appendChild(info);
+
+            const actions = document.createElement('div');
+            actions.className = 'preset-actions';
+
+            const loadBtn = document.createElement('button');
+            loadBtn.className = 'preset-btn preset-load';
+            loadBtn.title = t('loadPreset');
+            loadBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
+            loadBtn.addEventListener('click', () => loadPreset(p.name));
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'preset-btn preset-delete';
+            delBtn.title = t('deletePreset');
+            delBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>';
+            delBtn.addEventListener('click', () => deletePreset(p.name));
+
+            actions.appendChild(loadBtn);
+            actions.appendChild(delBtn);
+            item.appendChild(actions);
             list.appendChild(item);
         });
     } catch (e) {
@@ -2477,13 +2513,28 @@ function updatePresetDropdownList() {
         result.presets.forEach(p => {
             const item = document.createElement('button');
             item.className = 'drop-preset-item' + (p.name === currentPresetName ? ' active-preset' : '');
-            item.innerHTML =
-                '<span class="dp-name">' + escapeHtml(p.name) + '</span>' +
-                '<span class="dp-load-label">' + t('loadPreset') + '</span>' +
-                '<div class="dp-actions">' +
-                    '<button class="drop-preset-btn del" onclick="event.stopPropagation(); deletePresetDirect(\'' + escapeHtml(p.name).replace(/'/g, "\\'") + '\');" title="' + escapeHtml(t('deletePreset')) + '">✕</button>' +
-                '</div>';
-            item.onclick = () => { loadPreset(p.name); closePresetDropdown(); };
+
+            const nameEl = document.createElement('span');
+            nameEl.className = 'dp-name';
+            nameEl.textContent = p.name;
+            item.appendChild(nameEl);
+
+            const loadLabel = document.createElement('span');
+            loadLabel.className = 'dp-load-label';
+            loadLabel.textContent = t('loadPreset');
+            item.appendChild(loadLabel);
+
+            const actions = document.createElement('div');
+            actions.className = 'dp-actions';
+            const delBtn = document.createElement('button');
+            delBtn.className = 'drop-preset-btn del';
+            delBtn.title = t('deletePreset');
+            delBtn.textContent = '✕';
+            delBtn.addEventListener('click', (e) => { e.stopPropagation(); deletePresetDirect(p.name); });
+            actions.appendChild(delBtn);
+            item.appendChild(actions);
+
+            item.addEventListener('click', () => { loadPreset(p.name); closePresetDropdown(); });
             body.appendChild(item);
         });
     }).catch(() => {});

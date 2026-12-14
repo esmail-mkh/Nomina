@@ -154,7 +154,7 @@ For smaller binaries, install **UPX** and add `--upx-dir /path/to/upx` (Windows 
 
 ### 🤖 Automated releases (GitHub Actions)
 
-This repo ships with a manual-dispatch workflow at [`.github/workflows/release.yml`](.github/workflows/release.yml) that:
+This repo ships with a manual-dispatch workflow at [`.github/workflows/release.yaml`](.github/workflows/release.yaml) that:
 
 1. ✅ Asks for a **release version** when triggered
 2. 🛠️ Builds in parallel on **Windows x64**, **Linux x64**, **Linux ARM64**, and **macOS ARM64** runners
@@ -220,10 +220,10 @@ nomina/
 │   ├── make_icons.py             # Rasterizes SVG → .ico / .png / .icns
 │   └── nomina.spec               # PyInstaller spec (onedir, cross-platform, UPX-ready)
 ├── docs/
-│   └── screenshot.png            # Used in README preview
+│   └── screenshot.JPG           # Used in README preview
 └── .github/
     └── workflows/
-        └── release.yml           # Manual-dispatch release workflow (Win/Linux/macOS)
+        └── release.yaml          # Manual-dispatch release workflow (Win/Linux/macOS)
 ```
 
 ---
